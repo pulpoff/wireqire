@@ -34,7 +34,7 @@ INSTALL_DIR="/opt/wireqire"
 # Step 1: Install system dependencies
 print_status "Installing system dependencies..."
 apt-get update -qq
-apt-get install -y -qq python3 python3-pip python3-venv wireguard-tools qrencode nginx certbot python3-certbot-nginx apache2-utils
+apt-get install -y -qq python3 python3-pip python3-venv wireguard-tools qrencode nginx certbot python3-certbot-nginx
 
 print_success "System dependencies installed"
 
@@ -101,6 +101,9 @@ WG_START_IP=10
 DATABASE_URL=sqlite:///$INSTALL_DIR/wireguard_peers.db
 APP_HOST=127.0.0.1
 APP_PORT=6000
+SESSION_DAYS=7
+LOGIN_MAX_ATTEMPTS=5
+LOGIN_BLOCK_MINUTES=60
 EOF
 
     print_success "Configuration file created at $INSTALL_DIR/.env"
@@ -109,7 +112,23 @@ else
     print_warning "Configuration file already exists, skipping..."
 fi
 
-# Step 7: Install systemd service
+# Step 7: Create the first admin (more users are added in the dashboard)
+if [ -z "$(venv/bin/python -m app.cli list-users)" ]; then
+    print_status "Creating the first admin user..."
+    read -p "Enter admin username [admin]: " ADMIN_USER
+    ADMIN_USER=${ADMIN_USER:-admin}
+    for try in 1 2 3; do
+        if venv/bin/python -m app.cli add-user "$ADMIN_USER" --admin; then
+            print_success "Admin '$ADMIN_USER' created"
+            break
+        fi
+        [ "$try" = 3 ] && { print_error "No admin created. Later: cd $INSTALL_DIR && venv/bin/python -m app.cli add-user NAME --admin"; }
+    done
+else
+    print_warning "Users already exist, skipping admin creation"
+fi
+
+# Step 8: Install systemd service
 print_status "Installing systemd service..."
 cp $INSTALL_DIR/wireqire.service /etc/systemd/system/
 systemctl daemon-reload
@@ -117,7 +136,7 @@ systemctl enable wireqire
 
 print_success "Systemd service installed"
 
-# Step 8: Setup Nginx
+# Step 9: Setup Nginx
 print_status "Checking Nginx configuration..."
 
 read -p "Enter your domain name (or 'skip' to configure manually): " DOMAIN
@@ -129,12 +148,6 @@ if [ "$DOMAIN" != "skip" ] && [ -n "$DOMAIN" ]; then
     # Copy to nginx
     cp $INSTALL_DIR/nginx/wireqire.conf /etc/nginx/sites-available/wireqire
     ln -sf /etc/nginx/sites-available/wireqire /etc/nginx/sites-enabled/
-    
-    # Create basic auth
-    print_status "Setting up basic authentication..."
-    read -p "Enter admin username [admin]: " ADMIN_USER
-    ADMIN_USER=${ADMIN_USER:-admin}
-    htpasswd -c /etc/nginx/.htpasswd $ADMIN_USER
     
     print_success "Nginx configured for $DOMAIN"
     
@@ -152,7 +165,7 @@ else
     print_warning "Copy $INSTALL_DIR/nginx/wireqire.conf to /etc/nginx/sites-available/"
 fi
 
-# Step 9: Start the service
+# Step 10: Start the service
 print_status "Starting WireQire..."
 systemctl start wireqire
 

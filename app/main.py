@@ -6,14 +6,18 @@ Generates and manages WireGuard VPN access QR codes
 import os
 import subprocess
 import secrets
+import hashlib
+import hmac
 import io
 import base64
+import math
 import re
 import uuid
 import plistlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Dict
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Depends, Request, Form
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -36,8 +40,12 @@ class Config:
     WG_SUBNET = os.getenv("WG_SUBNET", "10.10.0")
     WG_START_IP = int(os.getenv("WG_START_IP", "10"))
     DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./wireguard_peers.db")
-    APP_HOST = os.getenv("APP_HOST", "0.0.0.0")
+    APP_HOST = os.getenv("APP_HOST", "127.0.0.1")
     APP_PORT = int(os.getenv("APP_PORT", "6000"))
+    # Sign-in
+    SESSION_DAYS = int(os.getenv("SESSION_DAYS", "7"))
+    LOGIN_MAX_ATTEMPTS = int(os.getenv("LOGIN_MAX_ATTEMPTS", "5"))
+    LOGIN_BLOCK_MINUTES = int(os.getenv("LOGIN_BLOCK_MINUTES", "60"))
 
 config = Config()
 
@@ -65,13 +73,62 @@ class Peer(Base):
     total_rx = Column(BigInteger, default=0)  # Total received bytes
     total_tx = Column(BigInteger, default=0)  # Total sent bytes
     last_handshake = Column(DateTime, nullable=True)
+    # The user who created the peer (NULL for peers from before user accounts: admins only)
+    owner_id = Column(Integer, nullable=True, index=True)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(64), unique=True, index=True, nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    role = Column(String(16), nullable=False, default="user")  # "admin" or "user"
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class LoginSession(Base):
+    __tablename__ = "sessions"
+
+    token_hash = Column(String(64), primary_key=True)  # sha256 of the cookie value
+    user_id = Column(Integer, index=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+
+
+class LoginFailure(Base):
+    __tablename__ = "login_failures"
+
+    ip = Column(String(64), primary_key=True)
+    count = Column(Integer, default=0)
+    first_failed_at = Column(DateTime, nullable=True)
+    blocked_until = Column(DateTime, nullable=True)
 
 
 Base.metadata.create_all(bind=engine)
 
 
-# FastAPI app
-app = FastAPI(title="WireQire", version="1.1.0")
+def migrate_db():
+    """Add columns that create_all() does not add to an existing SQLite table."""
+    if not config.DATABASE_URL.startswith("sqlite"):
+        return
+    with engine.begin() as conn:
+        cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(peers)")}
+        for name, ddl in (
+            ("total_rx", "BIGINT DEFAULT 0"),
+            ("total_tx", "BIGINT DEFAULT 0"),
+            ("last_handshake", "DATETIME"),
+            ("owner_id", "INTEGER"),
+        ):
+            if name not in cols:
+                conn.exec_driver_sql(f"ALTER TABLE peers ADD COLUMN {name} {ddl}")
+
+
+migrate_db()
+
+
+# FastAPI app (no /docs, /redoc or /openapi.json: they would be public)
+app = FastAPI(title="WireQire", version="1.2.0", docs_url=None, redoc_url=None, openapi_url=None)
 
 templates_dir = Path(__file__).parent / "templates"
 templates_dir.mkdir(exist_ok=True)
@@ -82,12 +139,173 @@ static_dir.mkdir(exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
 
+@app.middleware("http")
+async def refuse_cross_origin_writes(request: Request, call_next):
+    """The session cookie is SameSite=Lax; also refuse writes whose Origin is another site."""
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        host = urlparse("//" + request.headers.get("host", "")).hostname
+        if origin and urlparse(origin).hostname != host:
+            return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+    return await call_next(request)
+
+
 def get_db():
     db = SessionLocal()
     try:
         yield db
     finally:
         db.close()
+
+
+def utcnow() -> datetime:
+    """Naive UTC, as stored in the database."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# Users and sign-in
+SESSION_COOKIE = "wireqire_session"
+ROLES = ("admin", "user")
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._@-]{0,63}$")
+MIN_PASSWORD_LENGTH = 8
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    n, r, p = 2 ** 14, 8, 1
+    key = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32)
+    return f"scrypt${n}${r}${p}${base64.b64encode(salt).decode()}${base64.b64encode(key).decode()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algo, n, r, p, salt, key = stored.split("$")
+        if algo != "scrypt":
+            return False
+        key = base64.b64decode(key)
+        calc = hashlib.scrypt(password.encode(), salt=base64.b64decode(salt),
+                              n=int(n), r=int(r), p=int(p), dklen=len(key))
+        return hmac.compare_digest(calc, key)
+    except Exception:
+        return False
+
+
+# Checked against when the username does not exist, so both cases take the same time
+_DUMMY_HASH = hash_password(secrets.token_hex(16))
+
+
+def normalize_username(username: str) -> str:
+    return (username or "").strip().lower()
+
+
+def validate_username(username: str) -> str:
+    username = normalize_username(username)
+    if not USERNAME_RE.match(username):
+        raise ValueError("Username: 1-64 characters, letters, digits and . _ @ - (starting with a letter or digit)")
+    return username
+
+
+def validate_password(password: str) -> str:
+    if len(password or "") < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters")
+    if len(password) > 256:
+        raise ValueError("Password is too long")
+    return password
+
+
+def validate_role(role: str) -> str:
+    if role not in ROLES:
+        raise ValueError("Role must be 'admin' or 'user'")
+    return role
+
+
+def admin_count(db: Session) -> int:
+    return db.query(User).filter(User.role == "admin").count()
+
+
+def create_user(db: Session, username: str, password: str, role: str = "user") -> User:
+    username = validate_username(username)
+    validate_password(password)
+    validate_role(role)
+    if db.query(User).filter(User.username == username).first():
+        raise ValueError(f"User '{username}' already exists")
+    user = User(username=username, password_hash=hash_password(password), role=role)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def end_sessions(db: Session, user_id: int, keep_token_hash: Optional[str] = None):
+    q = db.query(LoginSession).filter(LoginSession.user_id == user_id)
+    if keep_token_hash:
+        q = q.filter(LoginSession.token_hash != keep_token_hash)
+    q.delete(synchronize_session=False)
+
+
+def set_password(db: Session, user: User, password: str, keep_token_hash: Optional[str] = None):
+    validate_password(password)
+    user.password_hash = hash_password(password)
+    end_sessions(db, user.id, keep_token_hash)  # sign out everywhere else
+    db.commit()
+
+
+def delete_user(db: Session, user: User) -> int:
+    """Delete a user, their sessions and their peers. Returns the number of peers removed."""
+    peers = db.query(Peer).filter(Peer.owner_id == user.id).all()
+    for peer in peers:
+        remove_peer_from_wireguard(peer.public_key)
+        db.delete(peer)
+    end_sessions(db, user.id)
+    db.delete(user)
+    db.commit()
+    return len(peers)
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def client_ip(request: Request) -> str:
+    # uvicorn's proxy-headers handling takes the address nginx saw from X-Forwarded-For
+    return request.client.host if request.client else "unknown"
+
+
+def get_current_user(request: Request, db: Session = Depends(get_db)) -> Optional[User]:
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return None
+    session = db.get(LoginSession, token_hash(token))
+    if not session or session.expires_at < utcnow():
+        return None
+    return db.get(User, session.user_id)
+
+
+def require_user(user: Optional[User] = Depends(get_current_user)) -> User:
+    if not user:
+        raise HTTPException(status_code=401, detail="Not signed in")
+    return user
+
+
+def require_admin(user: User = Depends(require_user)) -> User:
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admins only")
+    return user
+
+
+def visible_peers(db: Session, user: User):
+    """Admins see every peer, other users only their own."""
+    q = db.query(Peer)
+    if user.role != "admin":
+        q = q.filter(Peer.owner_id == user.id)
+    return q
+
+
+def get_peer_for(db: Session, peer_id: int, user: User) -> Peer:
+    peer = visible_peers(db, user).filter(Peer.id == peer_id).first()
+    if not peer:
+        raise HTTPException(status_code=404, detail="Peer not found")
+    return peer
 
 
 def get_wireguard_stats() -> Dict[str, dict]:
@@ -319,9 +537,15 @@ def generate_qr_code(config_text: str) -> str:
 
 # Routes
 @app.get("/", response_class=HTMLResponse)
-async def index(request: Request, db: Session = Depends(get_db)):
-    peers = db.query(Peer).order_by(Peer.created_at.desc()).all()
+async def index(request: Request, db: Session = Depends(get_db),
+                user: Optional[User] = Depends(get_current_user)):
+    if not user:
+        # Only the sign-in modal: no peer data before signing in
+        return templates.TemplateResponse(request, "index.html", {"user": None, "peers": []})
+
+    peers = visible_peers(db, user).order_by(Peer.created_at.desc()).all()
     wg_stats = get_wireguard_stats()
+    usernames = {u.id: u.username for u in db.query(User).all()} if user.role == "admin" else {}
     
     # Enrich peers with live stats
     connected_count = 0
@@ -347,6 +571,7 @@ async def index(request: Request, db: Session = Depends(get_db)):
             'usage_count': peer.usage_count,
             'is_active': peer.is_active,
             'public_key': peer.public_key,
+            'owner': usernames.get(peer.owner_id),
             # Live stats
             'is_connected': is_connected,
             'last_handshake': stats.get('latest_handshake') or peer.last_handshake,
@@ -362,6 +587,7 @@ async def index(request: Request, db: Session = Depends(get_db)):
     db.commit()
     
     return templates.TemplateResponse(request, "index.html", {
+        "user": {"id": user.id, "username": user.username, "role": user.role},
         "peers": peers_data,
         "connected_count": connected_count,
         "server_configured": bool(config.WG_SERVER_PUBLIC_KEY),
@@ -369,10 +595,190 @@ async def index(request: Request, db: Session = Depends(get_db)):
     })
 
 
+# Sign-in
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+def _minutes_left(until: datetime, now: datetime) -> int:
+    return max(1, math.ceil((until - now).total_seconds() / 60))
+
+
+@app.post("/api/login")
+async def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    ip = client_ip(request)
+    now = utcnow()
+    block = timedelta(minutes=config.LOGIN_BLOCK_MINUTES)
+
+    failure = db.get(LoginFailure, ip)
+    if failure and failure.blocked_until and failure.blocked_until > now:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts. Try again in {_minutes_left(failure.blocked_until, now)} min.")
+
+    username = normalize_username(body.username)
+    user = db.query(User).filter(User.username == username).first()
+    password_ok = verify_password(body.password, user.password_hash if user else _DUMMY_HASH)
+
+    if not (user and password_ok):
+        # Count failures per address; the count starts over after a block or a quiet window
+        if (not failure or failure.blocked_until
+                or not failure.first_failed_at or now - failure.first_failed_at > block):
+            if not failure:
+                failure = LoginFailure(ip=ip)
+                db.add(failure)
+            failure.count = 0
+            failure.first_failed_at = now
+            failure.blocked_until = None
+        failure.count += 1
+        left = config.LOGIN_MAX_ATTEMPTS - failure.count
+        print(f"Sign-in failed for '{username}' from {ip} ({failure.count}/{config.LOGIN_MAX_ATTEMPTS})", flush=True)
+        if left <= 0:
+            failure.blocked_until = now + block
+            db.commit()
+            print(f"Blocked {ip} for {config.LOGIN_BLOCK_MINUTES} min", flush=True)
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed attempts. Try again in {config.LOGIN_BLOCK_MINUTES} min.")
+        db.commit()
+        raise HTTPException(
+            status_code=401,
+            detail=f"Wrong username or password. {left} attempt{'s' if left != 1 else ''} left.")
+
+    if failure:
+        db.delete(failure)
+    token = secrets.token_urlsafe(32)
+    db.add(LoginSession(token_hash=token_hash(token), user_id=user.id,
+                        expires_at=now + timedelta(days=config.SESSION_DAYS)))
+    db.query(LoginSession).filter(LoginSession.expires_at < now).delete(synchronize_session=False)
+    db.commit()
+
+    response = JSONResponse({"username": user.username, "role": user.role})
+    response.set_cookie(
+        SESSION_COOKIE, token,
+        max_age=config.SESSION_DAYS * 86400,
+        httponly=True, samesite="lax", path="/",
+        secure=request.url.scheme == "https",
+    )
+    return response
+
+
+@app.post("/api/logout")
+async def logout(request: Request, db: Session = Depends(get_db)):
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        db.query(LoginSession).filter(LoginSession.token_hash == token_hash(token)).delete(synchronize_session=False)
+        db.commit()
+    response = JSONResponse({"message": "Signed out"})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+@app.get("/api/me")
+async def me(user: User = Depends(require_user)):
+    return {"id": user.id, "username": user.username, "role": user.role}
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+
+@app.post("/api/me/password")
+async def change_own_password(body: PasswordChange, request: Request,
+                              user: User = Depends(require_user), db: Session = Depends(get_db)):
+    if not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is wrong")
+    try:
+        set_password(db, user, body.new_password,
+                     keep_token_hash=token_hash(request.cookies.get(SESSION_COOKIE, "")))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"message": "Password changed"}
+
+
+# User management (admins)
+class UserCreate(BaseModel):
+    username: str
+    password: str
+    role: str = "user"
+
+
+class UserUpdate(BaseModel):
+    role: Optional[str] = None
+    password: Optional[str] = None
+
+
+def user_json(u: User, peer_count: int = 0) -> dict:
+    return {
+        "id": u.id,
+        "username": u.username,
+        "role": u.role,
+        "created_at": u.created_at.isoformat() if u.created_at else None,
+        "peer_count": peer_count,
+    }
+
+
+@app.get("/api/users")
+async def list_users(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    counts: Dict[int, int] = {}
+    for (owner_id,) in db.query(Peer.owner_id).all():
+        counts[owner_id] = counts.get(owner_id, 0) + 1
+    users = db.query(User).order_by(User.username).all()
+    return [user_json(u, counts.get(u.id, 0)) for u in users]
+
+
+@app.post("/api/users")
+async def add_user(body: UserCreate, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    try:
+        user = create_user(db, body.username, body.password, body.role)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return user_json(user)
+
+
+@app.patch("/api/users/{user_id}")
+async def update_user(user_id: int, body: UserUpdate, request: Request,
+                      admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    try:
+        if body.role is not None and body.role != user.role:
+            validate_role(body.role)
+            if user.role == "admin" and admin_count(db) <= 1:
+                raise ValueError("Keep at least one admin")
+            user.role = body.role
+        if body.password is not None:
+            keep = token_hash(request.cookies.get(SESSION_COOKIE, "")) if user.id == admin.id else None
+            set_password(db, user, body.password, keep_token_hash=keep)
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    db.commit()
+    return user_json(user, db.query(Peer).filter(Peer.owner_id == user.id).count())
+
+
+@app.delete("/api/users/{user_id}")
+async def remove_user(user_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.id == admin.id:
+        raise HTTPException(status_code=400, detail="You can't delete yourself")
+    if user.role == "admin" and admin_count(db) <= 1:
+        raise HTTPException(status_code=400, detail="Keep at least one admin")
+    removed = delete_user(db, user)
+    return {"message": f"User deleted with {removed} peer{'s' if removed != 1 else ''}"}
+
+
+# Peers
 @app.post("/api/peers")
 async def create_peer(
     name: Optional[str] = Form(None),
     use_preshared_key: bool = Form(True),
+    user: User = Depends(require_user),
     db: Session = Depends(get_db)
 ):
     if not config.WG_SERVER_PUBLIC_KEY:
@@ -389,7 +795,8 @@ async def create_peer(
         private_key=private_key,
         preshared_key=preshared_key,
         ip_address=ip_address,
-        config_text=config_text
+        config_text=config_text,
+        owner_id=user.id
     )
     
     db.add(peer)
@@ -402,8 +809,8 @@ async def create_peer(
 
 
 @app.get("/api/peers")
-async def list_peers(db: Session = Depends(get_db)):
-    peers = db.query(Peer).order_by(Peer.created_at.desc()).all()
+async def list_peers(user: User = Depends(require_user), db: Session = Depends(get_db)):
+    peers = visible_peers(db, user).order_by(Peer.created_at.desc()).all()
     wg_stats = get_wireguard_stats()
     
     result = []
@@ -413,6 +820,7 @@ async def list_peers(db: Session = Depends(get_db)):
             "id": p.id,
             "name": p.name,
             "ip_address": p.ip_address,
+            "owner_id": p.owner_id,
             "created_at": p.created_at.isoformat(),
             "last_used": p.last_used.isoformat() if p.last_used else None,
             "usage_count": p.usage_count,
@@ -426,10 +834,8 @@ async def list_peers(db: Session = Depends(get_db)):
 
 
 @app.get("/api/peers/{peer_id}")
-async def get_peer(peer_id: int, db: Session = Depends(get_db)):
-    peer = db.query(Peer).filter(Peer.id == peer_id).first()
-    if not peer:
-        raise HTTPException(status_code=404, detail="Peer not found")
+async def get_peer(peer_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)):
+    peer = get_peer_for(db, peer_id, user)
     
     peer.last_used = datetime.utcnow()
     peer.usage_count += 1
@@ -458,10 +864,8 @@ async def get_peer(peer_id: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/peers/{peer_id}/mobileconfig")
-async def get_peer_mobileconfig(peer_id: int, db: Session = Depends(get_db)):
-    peer = db.query(Peer).filter(Peer.id == peer_id).first()
-    if not peer:
-        raise HTTPException(status_code=404, detail="Peer not found")
+async def get_peer_mobileconfig(peer_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)):
+    peer = get_peer_for(db, peer_id, user)
 
     mobileconfig_data = create_mobileconfig(peer)
     filename = f"{peer.name or f'peer-{peer.id}'}.mobileconfig"
@@ -474,10 +878,8 @@ async def get_peer_mobileconfig(peer_id: int, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/peers/{peer_id}")
-async def delete_peer(peer_id: int, db: Session = Depends(get_db)):
-    peer = db.query(Peer).filter(Peer.id == peer_id).first()
-    if not peer:
-        raise HTTPException(status_code=404, detail="Peer not found")
+async def delete_peer(peer_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)):
+    peer = get_peer_for(db, peer_id, user)
     
     remove_peer_from_wireguard(peer.public_key)
     db.delete(peer)
@@ -487,10 +889,8 @@ async def delete_peer(peer_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/api/peers/{peer_id}/toggle")
-async def toggle_peer(peer_id: int, db: Session = Depends(get_db)):
-    peer = db.query(Peer).filter(Peer.id == peer_id).first()
-    if not peer:
-        raise HTTPException(status_code=404, detail="Peer not found")
+async def toggle_peer(peer_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)):
+    peer = get_peer_for(db, peer_id, user)
     
     if peer.is_active:
         remove_peer_from_wireguard(peer.public_key)
@@ -504,9 +904,9 @@ async def toggle_peer(peer_id: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/stats")
-async def get_stats(db: Session = Depends(get_db)):
+async def get_stats(user: User = Depends(require_user), db: Session = Depends(get_db)):
     """Get live WireGuard stats"""
-    peers = db.query(Peer).all()
+    peers = visible_peers(db, user).all()
     wg_stats = get_wireguard_stats()
     
     connected = []

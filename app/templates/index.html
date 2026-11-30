@@ -411,8 +411,47 @@
         .toast.success { background: #28a745; }
         .toast.error { background: #dc3545; }
         
+        /* Header buttons, sign-in and users */
+        .header-actions { display: flex; align-items: center; gap: 8px; }
+        .btn-label { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .form-error { color: #ff6b81; font-size: 13px; min-height: 18px; }
+        .modal-note { font-size: 13px; color: #888; margin-bottom: 16px; }
+        .modal-note b { color: #fff; font-weight: 600; }
+        .modal-section { font-size: 12px; color: #666; text-transform: uppercase; margin: 4px 0 10px; }
+        .card-owner { font-size: 10px; color: #777; margin: -4px 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+        .user-list { margin-bottom: 20px; }
+        .user-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 0;
+            border-bottom: 1px solid #2a2a2a;
+        }
+        .user-row:first-child { padding-top: 0; }
+        .user-info { flex: 1; min-width: 0; }
+        .user-name { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .user-meta { font-size: 11px; color: #666; margin-top: 2px; }
+        .role-badge {
+            display: inline-block;
+            font-size: 9px;
+            font-weight: 600;
+            text-transform: uppercase;
+            padding: 2px 6px;
+            border-radius: 4px;
+            background: #252525;
+            color: #888;
+            margin-right: 4px;
+        }
+        .role-badge.admin { background: rgba(233, 69, 96, 0.15); color: #e94560; }
+        .user-add .form-input { margin-bottom: 10px; }
+        .user-add .btn { width: 100%; justify-content: center; }
+
         @media (max-width: 500px) {
             .stats { grid-template-columns: repeat(2, 1fr); }
+            .btn-label { display: none; }
+            .header-actions { gap: 6px; }
+            .header-actions .btn { padding: 9px 11px; }
         }
         
         @media (min-width: 600px) {
@@ -426,15 +465,30 @@
             <svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 6c1.4 0 2.8 1.1 2.8 2.5V11c.6.3 1 .9 1 1.5v3c0 1-.8 1.5-1.8 1.5h-4c-1 0-1.8-.5-1.8-1.5v-3c0-.6.4-1.2 1-1.5V9.5C9.2 8.1 10.6 7 12 7zm0 1.2c-.8 0-1.5.7-1.5 1.5v1.3h3V9.7c0-.8-.7-1.5-1.5-1.5z"/></svg>
             WireQiRe
         </div>
-        <button class="btn btn-outline" onclick="refreshPage()" style="margin-right:8px" title="Refresh">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
-        </button>
-        <button class="btn" onclick="showNewModal()">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-            New
-        </button>
+        {% if user %}
+        <div class="header-actions">
+            <button class="btn btn-outline" onclick="refreshPage()" title="Refresh">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+            </button>
+            <button class="btn btn-outline" onclick="showAccountModal()" title="Signed in as {{ user.username }}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+                <span class="btn-label">{{ user.username }}</span>
+            </button>
+            {% if user.role == 'admin' %}
+            <button class="btn btn-outline" onclick="showUsersModal()" title="Users">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
+                <span class="btn-label">Users</span>
+            </button>
+            {% endif %}
+            <button class="btn" onclick="showNewModal()">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+                New
+            </button>
+        </div>
+        {% endif %}
     </header>
     
+    {% if user %}
     <main>
         <div class="stats">
             <div class="stat">
@@ -496,6 +550,7 @@
                 </div>
                 <div class="card-name">{{ peer.name or 'Peer #' ~ peer.id }}</div>
                 <div class="card-ip">{{ peer.ip_address }}</div>
+                {% if user.role == 'admin' %}<div class="card-owner">{{ peer.owner or 'no owner' }}</div>{% endif %}
                 <div class="card-stats">
                     {% if peer.is_connected %}
                     <span class="connected">● Online</span>
@@ -581,11 +636,115 @@
         </div>
     </div>
     
+    <!-- Account Modal -->
+    <div class="modal-overlay" id="accountModal">
+        <div class="modal">
+            <div class="modal-header">
+                <div class="modal-title">Account</div>
+                <button class="modal-close" onclick="closeModal('accountModal')">&times;</button>
+            </div>
+            <form id="ownPasswordForm" onsubmit="changeOwnPassword(event)">
+                <div class="modal-body">
+                    <div class="modal-note">Signed in as <b>{{ user.username }}</b> · {{ 'Admin' if user.role == 'admin' else 'Normal user' }}</div>
+                    <div class="modal-section">Change password</div>
+                    <input type="text" name="username" value="{{ user.username }}" autocomplete="username" hidden>
+                    <div class="form-group">
+                        <label class="form-label" for="curPassword">Current password</label>
+                        <input type="password" class="form-input" id="curPassword" name="current_password" autocomplete="current-password" required>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="ownNewPassword">New password</label>
+                        <input type="password" class="form-input" id="ownNewPassword" name="new_password" autocomplete="new-password" minlength="8" placeholder="8+ characters" required>
+                    </div>
+                    <button type="submit" class="btn btn-outline" style="width:100%;justify-content:center">Change password</button>
+                </div>
+            </form>
+            <div class="modal-footer">
+                <button class="btn" onclick="logout()">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg>
+                    Sign out
+                </button>
+            </div>
+        </div>
+    </div>
+
+    {% if user.role == 'admin' %}
+    <!-- Users Modal (admins) -->
+    <div class="modal-overlay" id="usersModal">
+        <div class="modal">
+            <div class="modal-header">
+                <div class="modal-title">Users</div>
+                <button class="modal-close" onclick="closeModal('usersModal')">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="user-list" id="userList"></div>
+                <form id="newUserForm" class="user-add" onsubmit="createUser(event)">
+                    <div class="modal-section">Add user</div>
+                    <input type="text" class="form-input" name="username" placeholder="Username" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+                    <input type="password" class="form-input" name="password" placeholder="Password (8+ characters)" autocomplete="new-password" minlength="8" required>
+                    <select class="form-input" name="role">
+                        <option value="user">Normal user: own peers only</option>
+                        <option value="admin">Admin: all peers and users</option>
+                    </select>
+                    <button type="submit" class="btn">Add user</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Set Password Modal (admins) -->
+    <div class="modal-overlay" id="pwModal">
+        <div class="modal">
+            <div class="modal-header">
+                <div class="modal-title">Set password</div>
+                <button class="modal-close" onclick="closeModal('pwModal')">&times;</button>
+            </div>
+            <form id="pwForm" onsubmit="saveUserPassword(event)">
+                <div class="modal-body">
+                    <div class="modal-note">New password for <b id="pwUser"></b>. It signs them out everywhere.</div>
+                    <input type="password" class="form-input" name="password" placeholder="8+ characters" autocomplete="new-password" minlength="8" required>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline" onclick="closeModal('pwModal')">Cancel</button>
+                    <button type="submit" class="btn">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    {% endif %}
+    {% else %}
+    <!-- Sign-in Modal -->
+    <div class="modal-overlay show" id="loginModal" data-locked>
+        <div class="modal">
+            <div class="modal-header">
+                <div class="modal-title">Sign in</div>
+            </div>
+            <form id="loginForm" onsubmit="login(event)">
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label class="form-label" for="loginUser">Username</label>
+                        <input type="text" class="form-input" id="loginUser" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus required>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="loginPassword">Password</label>
+                        <input type="password" class="form-input" id="loginPassword" name="password" autocomplete="current-password" required>
+                    </div>
+                    <div class="form-error" id="loginError"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="submit" class="btn" id="loginButton">Sign in</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    {% endif %}
+    
     <div class="loading" id="loading"><div class="spinner"></div></div>
     <div class="toast" id="toast"></div>
     
     <script>
-        let currentConfig = '', currentName = '', currentPeerId = null;
+        const ME = {{ user | tojson }};
+        let currentConfig = '', currentName = '', currentPeerId = null, pwUserId = null;
         
         const $ = id => document.getElementById(id);
         const show = (el, v) => el.classList.toggle('show', v);
@@ -600,8 +759,197 @@
         }
         
         function showNewModal() { show($('newModal'), true); }
-        function closeModal(id) { show($(id), false); }
+        function closeModal(id) { if (!$(id).hasAttribute('data-locked')) show($(id), false); }
         
+        function errorText(data) {
+            if (!data) return '';
+            if (typeof data.detail === 'string') return data.detail;
+            if (Array.isArray(data.detail)) return data.detail.map(e => e.msg).join(', ');
+            return '';
+        }
+        
+        // fetch + JSON; a lost session (401) goes back to the sign-in modal
+        async function api(url, opts = {}) {
+            if (opts.json !== undefined) {
+                opts = { ...opts, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(opts.json) };
+                delete opts.json;
+            }
+            const res = await fetch(url, { credentials: 'same-origin', ...opts });
+            if (res.status === 401 && ME) { location.reload(); throw new Error('Signed out'); }
+            let data = null;
+            try { data = await res.json(); } catch {}
+            if (!res.ok) throw new Error(errorText(data) || `Error ${res.status}`);
+            return data;
+        }
+        
+        // Sign-in
+        async function login(e) {
+            e.preventDefault();
+            const f = e.target, err = $('loginError'), btn = $('loginButton');
+            err.textContent = '';
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username: f.username.value, password: f.password.value })
+                });
+                if (res.ok) { location.reload(); return; }
+                let data = null;
+                try { data = await res.json(); } catch {}
+                err.textContent = errorText(data) || `Sign-in failed (${res.status})`;
+                f.password.value = '';
+                f.password.focus();
+            } catch {
+                err.textContent = 'Network error, try again';
+            } finally {
+                btn.disabled = false;
+            }
+        }
+        
+        async function logout() {
+            try { await fetch('/api/logout', { method: 'POST' }); } catch {}
+            location.reload();
+        }
+        
+        // Account
+        function showAccountModal() {
+            $('ownPasswordForm').reset();
+            show($('accountModal'), true);
+        }
+        
+        async function changeOwnPassword(e) {
+            e.preventDefault();
+            const f = e.target;
+            showLoading(true);
+            try {
+                await api('/api/me/password', { method: 'POST', json: {
+                    current_password: f.current_password.value, new_password: f.new_password.value } });
+                f.reset();
+                closeModal('accountModal');
+                showToast('Password changed', 'success');
+            } catch (err) { showToast(err.message, 'error'); }
+            finally { showLoading(false); }
+        }
+        
+        // Users (admins)
+        const ICONS = {
+            admin: '<path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z"/>',
+            key: '<path d="M12.65 10A5.99 5.99 0 007 6c-3.31 0-6 2.69-6 6s2.69 6 6 6a5.99 5.99 0 005.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/>',
+            del: '<path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>'
+        };
+        
+        function iconButton(icon, title, onclick, extra = '') {
+            const b = document.createElement('button');
+            b.className = 'card-btn ' + extra;
+            b.title = title;
+            b.innerHTML = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">${ICONS[icon]}</svg>`;
+            b.onclick = onclick;
+            return b;
+        }
+        
+        async function showUsersModal() {
+            show($('usersModal'), true);
+            await loadUsers();
+        }
+        
+        async function loadUsers() {
+            const list = $('userList');
+            try {
+                const users = await api('/api/users');
+                list.replaceChildren(...users.map(userRow));
+            } catch (err) { showToast(err.message, 'error'); }
+        }
+        
+        function userRow(u) {
+            const row = document.createElement('div');
+            row.className = 'user-row';
+            const info = document.createElement('div');
+            info.className = 'user-info';
+            const name = document.createElement('div');
+            name.className = 'user-name';
+            name.textContent = u.username + (u.id === ME.id ? ' (you)' : '');
+            const meta = document.createElement('div');
+            meta.className = 'user-meta';
+            const badge = document.createElement('span');
+            badge.className = 'role-badge ' + u.role;
+            badge.textContent = u.role === 'admin' ? 'Admin' : 'User';
+            meta.append(badge, `${u.peer_count} peer${u.peer_count === 1 ? '' : 's'}`);
+            info.append(name, meta);
+            row.append(info);
+            
+            const actions = document.createElement('div');
+            actions.className = 'card-actions';
+            if (u.id !== ME.id) {
+                const makeAdmin = u.role !== 'admin';
+                actions.append(iconButton('admin', makeAdmin ? 'Make admin' : 'Make normal user',
+                    () => setRole(u, makeAdmin ? 'admin' : 'user'), makeAdmin ? '' : 'toggle-on'));
+            }
+            actions.append(iconButton('key', 'Set password', () => showPasswordModal(u)));
+            if (u.id !== ME.id) {
+                actions.append(iconButton('del', 'Delete user', () => deleteUser(u), 'danger'));
+            }
+            row.append(actions);
+            return row;
+        }
+        
+        async function createUser(e) {
+            e.preventDefault();
+            const f = e.target;
+            showLoading(true);
+            try {
+                const u = await api('/api/users', { method: 'POST', json: {
+                    username: f.username.value, password: f.password.value, role: f.role.value } });
+                f.reset();
+                showToast(`Added ${u.username}`, 'success');
+                await loadUsers();
+            } catch (err) { showToast(err.message, 'error'); }
+            finally { showLoading(false); }
+        }
+        
+        async function setRole(u, role) {
+            const what = role === 'admin' ? 'an admin (all peers and users)' : 'a normal user (own peers only)';
+            if (!confirm(`Make ${u.username} ${what}?`)) return;
+            try {
+                await api(`/api/users/${u.id}`, { method: 'PATCH', json: { role } });
+                showToast('Updated', 'success');
+                await loadUsers();
+            } catch (err) { showToast(err.message, 'error'); }
+        }
+        
+        function showPasswordModal(u) {
+            pwUserId = u.id;
+            $('pwUser').textContent = u.username;
+            $('pwForm').reset();
+            show($('pwModal'), true);
+            $('pwForm').password.focus();
+        }
+        
+        async function saveUserPassword(e) {
+            e.preventDefault();
+            showLoading(true);
+            try {
+                await api(`/api/users/${pwUserId}`, { method: 'PATCH', json: { password: e.target.password.value } });
+                closeModal('pwModal');
+                showToast('Password set', 'success');
+            } catch (err) { showToast(err.message, 'error'); }
+            finally { showLoading(false); }
+        }
+        
+        async function deleteUser(u) {
+            const peers = u.peer_count ? ` and their ${u.peer_count} peer${u.peer_count === 1 ? '' : 's'}` : '';
+            if (!confirm(`Delete ${u.username}${peers}?`)) return;
+            showLoading(true);
+            try {
+                const r = await api(`/api/users/${u.id}`, { method: 'DELETE' });
+                showToast(r.message, 'success');
+                if (u.peer_count) { setTimeout(() => location.reload(), 600); }
+                else { await loadUsers(); }
+            } catch (err) { showToast(err.message, 'error'); }
+            finally { showLoading(false); }
+        }
+        
+        // Peers
         function toggleConnectedList() {
             const list = $('connectedList');
             list.classList.toggle('show');
@@ -616,9 +964,7 @@
             if (!form.use_preshared_key.checked) fd.set('use_preshared_key', 'false');
             
             try {
-                const res = await fetch('/api/peers', { method: 'POST', body: fd });
-                if (!res.ok) throw new Error((await res.json()).detail);
-                const peer = await res.json();
+                const peer = await api('/api/peers', { method: 'POST', body: fd });
                 closeModal('newModal');
                 form.reset();
                 showToast('Created!', 'success');
@@ -634,9 +980,7 @@
         async function showQR(id) {
             showLoading(true);
             try {
-                const res = await fetch(`/api/peers/${id}`);
-                if (!res.ok) throw new Error('Failed');
-                const p = await res.json();
+                const p = await api(`/api/peers/${id}`);
                 
                 $('qrTitle').textContent = p.name || `Peer #${p.id}`;
                 $('qrImage').src = `data:image/png;base64,${p.qr_code}`;
@@ -707,10 +1051,10 @@
             if (!confirm('Toggle peer?')) return;
             showLoading(true);
             try {
-                await fetch(`/api/peers/${id}/toggle`, { method: 'POST' });
+                await api(`/api/peers/${id}/toggle`, { method: 'POST' });
                 showToast('Updated!', 'success');
                 setTimeout(() => location.reload(), 500);
-            } catch { showToast('Failed', 'error'); }
+            } catch (err) { showToast(err.message, 'error'); }
             finally { showLoading(false); }
         }
         
@@ -718,24 +1062,26 @@
             if (!confirm('Delete peer?')) return;
             showLoading(true);
             try {
-                await fetch(`/api/peers/${id}`, { method: 'DELETE' });
+                await api(`/api/peers/${id}`, { method: 'DELETE' });
                 showToast('Deleted!', 'success');
                 setTimeout(() => location.reload(), 500);
-            } catch { showToast('Failed', 'error'); }
+            } catch (err) { showToast(err.message, 'error'); }
             finally { showLoading(false); }
         }
         
         // Auto-refresh page every 15s for live status
-        let refreshInterval = setInterval(() => {
-            fetch('/api/stats').then(r => r.json()).then(data => {
-                // Update counter
-                const currentCount = parseInt($('connectedCount').textContent);
-                if (data.connected_count !== currentCount) {
-                    // Status changed, reload page
-                    location.reload();
-                }
-            }).catch(() => {});
-        }, 15000);
+        if (ME) {
+            setInterval(() => {
+                api('/api/stats').then(data => {
+                    // Update counter
+                    const currentCount = parseInt($('connectedCount').textContent);
+                    if (data.connected_count !== currentCount) {
+                        // Status changed, reload page
+                        location.reload();
+                    }
+                }).catch(() => {});
+            }, 15000);
+        }
         
         // Manual refresh
         function refreshPage() {

@@ -14,7 +14,9 @@ A FastAPI web service for generating and managing WireGuard VPN peer configurati
 - **Enable/Disable Peers** - Toggle peer access without deleting
 - **Mobile-Responsive UI** - Card-based design works great on phones
 - **HTTPS Ready** - Nginx reverse proxy configuration included
-- **Multi-User Auth** - Basic authentication for multiple users
+- **Users and Roles** - Sign in on the page; admins add normal or admin users from the dashboard
+- **Own Peers Only** - Normal users see and manage only the peers they created; admins see all
+- **Brute-Force Protection** - 5 wrong passwords block the address for 60 minutes
 
 ## Screenshot
 
@@ -45,8 +47,9 @@ The setup script will:
 1. Install dependencies (Python, WireGuard tools, qrencode, Nginx)
 2. Create Python virtual environment
 3. Auto-detect WireGuard configuration
-4. Setup systemd service
-5. Configure Nginx with SSL (Let's Encrypt)
+4. Create the first admin user
+5. Setup systemd service
+6. Configure Nginx with SSL (Let's Encrypt)
 
 ---
 
@@ -56,7 +59,7 @@ The setup script will:
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-pip python3-venv wireguard-tools qrencode nginx certbot python3-certbot-nginx apache2-utils
+sudo apt install -y python3 python3-pip python3-venv wireguard-tools qrencode nginx certbot python3-certbot-nginx
 ```
 
 ### Step 2: Setup Application
@@ -133,7 +136,16 @@ Get your public key:
 sudo cat /etc/wireguard/publickey
 ```
 
-### Step 5: Setup Systemd Service
+### Step 5: Create the First Admin
+
+```bash
+cd /opt/wireqire
+sudo venv/bin/python -m app.cli add-user admin --admin   # asks for the password
+```
+
+More users are added from the dashboard (see [User Management](#user-management)).
+
+### Step 6: Setup Systemd Service
 
 ```bash
 sudo cp wireqire.service /etc/systemd/system/
@@ -142,7 +154,9 @@ sudo systemctl enable wireqire
 sudo systemctl start wireqire
 ```
 
-### Step 6: Configure Nginx (HTTPS)
+### Step 7: Configure Nginx (HTTPS)
+
+WireQire signs users in itself, so nginx needs no password file.
 
 ```bash
 # Create HTTP config first
@@ -150,9 +164,6 @@ sudo tee /etc/nginx/sites-available/wireqire << 'EOF'
 server {
     listen 80;
     server_name your.domain.com;
-    
-    auth_basic "WireGuard Manager";
-    auth_basic_user_file /etc/nginx/.htpasswd;
     
     location / {
         proxy_pass http://127.0.0.1:6000;
@@ -162,19 +173,11 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
-    
-    location /health {
-        auth_basic off;
-        proxy_pass http://127.0.0.1:6000/health;
-    }
 }
 EOF
 
 # Enable site
 sudo ln -sf /etc/nginx/sites-available/wireqire /etc/nginx/sites-enabled/
-
-# Create admin user
-sudo htpasswd -c /etc/nginx/.htpasswd admin
 
 # Test and reload
 sudo nginx -t && sudo systemctl reload nginx
@@ -187,29 +190,41 @@ sudo certbot --nginx -d your.domain.com
 
 ## User Management
 
-### Add Users
+Sign in on the page. There are two roles:
+
+| Role | Can do |
+|------|--------|
+| **Admin** | Every peer (with its owner shown on the card), and the **Users** button next to **New**: add normal or admin users, make a user an admin or a normal user, set passwords, delete users |
+| **Normal user** | Only the peers they created: add, view the QR code and config, enable/disable, delete |
+
+Everyone can change their own password and sign out with the account button (their name) in the header.
+Deleting a user also deletes their peers and removes them from WireGuard. The last admin can't be
+demoted or deleted, and nobody can delete themselves. Peers from before user accounts have no owner:
+only admins see them.
+
+### Brute-force protection
+
+After 5 wrong passwords from one address, sign-in from that address is blocked for 60 minutes, even
+with the right password. A successful sign-in resets the count. Both numbers are in `.env`
+(`LOGIN_MAX_ATTEMPTS`, `LOGIN_BLOCK_MINUTES`). Failed sign-ins and blocks are logged:
 
 ```bash
-# Add additional users (don't use -c flag)
-sudo htpasswd /etc/nginx/.htpasswd username
+sudo journalctl -u wireqire | grep -E "Sign-in failed|Blocked"
 ```
 
-### List Users
+### From the shell
+
+Run from the install directory:
 
 ```bash
-cat /etc/nginx/.htpasswd
-```
-
-### Delete User
-
-```bash
-sudo htpasswd -D /etc/nginx/.htpasswd username
-```
-
-### Change Password
-
-```bash
-sudo htpasswd /etc/nginx/.htpasswd existinguser
+cd /opt/wireqire
+sudo venv/bin/python -m app.cli list-users
+sudo venv/bin/python -m app.cli add-user alice            # normal user; asks for the password
+sudo venv/bin/python -m app.cli add-user bob --admin      # admin
+sudo venv/bin/python -m app.cli passwd alice              # signs alice out everywhere
+sudo venv/bin/python -m app.cli set-role alice admin      # or: user
+sudo venv/bin/python -m app.cli del-user alice            # also deletes alice's peers
+sudo venv/bin/python -m app.cli unblock                   # lift all sign-in blocks (or: unblock 203.0.113.7)
 ```
 
 ---
@@ -227,6 +242,9 @@ sudo htpasswd /etc/nginx/.htpasswd existinguser
 | `WG_START_IP` | Starting client IP (.X) | `10` |
 | `DATABASE_URL` | SQLite database path | `sqlite:///./wireguard_peers.db` |
 | `APP_PORT` | API listen port | `6000` |
+| `SESSION_DAYS` | How long a sign-in lasts | `7` |
+| `LOGIN_MAX_ATTEMPTS` | Wrong passwords before an address is blocked | `5` |
+| `LOGIN_BLOCK_MINUTES` | How long the block lasts | `60` |
 
 ---
 
@@ -234,14 +252,24 @@ sudo htpasswd /etc/nginx/.htpasswd existinguser
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/` | Web UI |
-| `GET` | `/api/peers` | List all peers with stats |
+| `GET` | `/` | Web UI (the sign-in modal when signed out) |
+| `POST` | `/api/login` | Sign in: `{"username", "password"}`, sets the session cookie |
+| `POST` | `/api/logout` | Sign out |
+| `GET` | `/api/me` | The signed-in user |
+| `POST` | `/api/me/password` | Change own password: `{"current_password", "new_password"}` |
+| `GET` | `/api/users` | List users (admins) |
+| `POST` | `/api/users` | Add a user: `{"username", "password", "role": "user" or "admin"}` (admins) |
+| `PATCH` | `/api/users/{id}` | Change `role` and/or `password` (admins) |
+| `DELETE` | `/api/users/{id}` | Delete a user and their peers (admins) |
+| `GET` | `/api/peers` | List peers with stats (admins: all; users: own) |
 | `POST` | `/api/peers` | Create new peer |
 | `GET` | `/api/peers/{id}` | Get peer details + QR code |
 | `DELETE` | `/api/peers/{id}` | Delete peer |
 | `POST` | `/api/peers/{id}/toggle` | Enable/disable peer |
 | `GET` | `/api/stats` | Live connection stats |
-| `GET` | `/health` | Health check |
+| `GET` | `/health` | Health check (no sign-in needed) |
+
+Everything except `/`, `/api/login` and `/health` needs a signed-in session.
 
 ---
 
@@ -271,27 +299,19 @@ sudo journalctl -u wireqire -n 50 --no-pager
 
 ## Troubleshooting
 
-### Database Migration Error
+### Locked Out
 
-If you see "no such column" errors after updating:
+If an address is blocked after wrong passwords, wait 60 minutes or lift the block:
 
 ```bash
-python3 << 'EOF'
-import sqlite3
-conn = sqlite3.connect('/opt/wireqire/wireguard_peers.db')
-cursor = conn.cursor()
-try: cursor.execute("ALTER TABLE peers ADD COLUMN total_rx INTEGER DEFAULT 0")
-except: pass
-try: cursor.execute("ALTER TABLE peers ADD COLUMN total_tx INTEGER DEFAULT 0")
-except: pass
-try: cursor.execute("ALTER TABLE peers ADD COLUMN last_handshake DATETIME")
-except: pass
-conn.commit()
-conn.close()
-print("Done!")
-EOF
-sudo systemctl restart wireqire
+cd /opt/wireqire && sudo venv/bin/python -m app.cli unblock
 ```
+
+Forgotten admin password: `sudo venv/bin/python -m app.cli passwd admin`.
+
+### Database Upgrades
+
+New columns and tables are added automatically when the service starts.
 
 ### Peers Not Connecting
 
@@ -341,7 +361,7 @@ sudo ufw enable
 ## Security Notes
 
 1. **Always use HTTPS** - QR codes contain private keys!
-2. **Enable basic auth** - Protect the web interface
+2. **Use strong passwords** - Wrong guesses are blocked after 5 tries, but only per address
 3. **Limit access** - Consider IP whitelisting in Nginx
 4. **Regular backups** - Backup the SQLite database
 5. **Keep updated** - Update system packages regularly
@@ -361,6 +381,7 @@ wireqire/
 ├── app/
 │   ├── __init__.py
 │   ├── main.py              # FastAPI application
+│   ├── cli.py               # User administration from the shell
 │   ├── templates/
 │   │   └── index.html       # Web UI template
 │   └── static/
