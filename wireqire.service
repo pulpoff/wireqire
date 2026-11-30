@@ -11,7 +11,7 @@ WorkingDirectory=/opt/wireqire
 EnvironmentFile=/opt/wireqire/.env
 
 # Python virtual environment
-ExecStart=/opt/wireqire/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 6000
+ExecStart=/opt/wireqire/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 6000
 
 # Restart policy
 Restart=always
@@ -20,6 +20,8 @@ RestartSec=5
 # Security (adjust as needed - root required for wg commands)
 ProtectSystem=full
 ProtectHome=true
+# wg-quick save rewrites /etc/wireguard/wg0.conf; ProtectSystem=full makes /etc read-only otherwise
+ReadWritePaths=/etc/wireguard
 NoNewPrivileges=false
 
 # Logging

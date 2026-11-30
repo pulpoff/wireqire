@@ -361,8 +361,7 @@ async def index(request: Request, db: Session = Depends(get_db)):
     
     db.commit()
     
-    return templates.TemplateResponse("index.html", {
-        "request": request,
+    return templates.TemplateResponse(request, "index.html", {
         "peers": peers_data,
         "connected_count": connected_count,
         "server_configured": bool(config.WG_SERVER_PUBLIC_KEY),
